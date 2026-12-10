@@ -5,8 +5,7 @@ IEM frequency-response measurements from Squiglink databases, fitting a
 parametric EQ to a target curve, and exporting the result to Poweramp
 Equalizer or Equalizer APO.
 
-This is a standalone Gradle project inside the BitChord repository. It has its
-own `settings.gradle.kts` and does not take part in the root project's build.
+This is a standalone Gradle project. It has its own `settings.gradle.kts`.
 
 ## Build
 
@@ -17,7 +16,6 @@ Requirements:
 * Network access on the first build (Gradle and Maven dependencies)
 
 ```bash
-cd squig-eq
 echo "sdk.dir=/absolute/path/to/android-sdk" > local.properties
 ./gradlew assembleDebug
 ```
@@ -138,14 +136,13 @@ copy to the clipboard.
 ## Layout
 
 ```
-squig-eq/
-  app/src/main/java/com/squigeq/
-    data/        Squiglink registry, phone book, curve/target parsers, disk cache
-    dsp/         biquads, grid, EQ summation, smoothing, AutoEQ solver
-    export/      Poweramp JSON and Equalizer APO writers
-    model/       Band, filter type, curve, normalisation
-    ui/          Compose screen, graph canvas, band editor, pickers, export sheet
-  app/src/test/  DSP, solver, parser and exporter tests + a real Precog measurement
+app/src/main/java/com/squigeq/
+  data/        Squiglink registry, phone book, curve/target parsers, disk cache
+  dsp/         biquads, grid, EQ summation, smoothing, AutoEQ solver
+  export/      Poweramp JSON and Equalizer APO writers
+  model/       Band, filter type, curve, normalisation
+  ui/          Compose screen, graph canvas, band editor, pickers, export sheet
+app/src/test/  DSP, solver, parser and exporter tests + a real Precog measurement
 ```
 
 The font (JetBrains Mono) is licensed under the SIL OFL; see
