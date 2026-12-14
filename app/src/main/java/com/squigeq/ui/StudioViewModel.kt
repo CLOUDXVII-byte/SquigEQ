@@ -8,13 +8,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.squigeq.data.BrandGroup
 import com.squigeq.data.FLAT_TARGET
+import com.squigeq.data.ImportedTarget
+import com.squigeq.data.ImportedTargetParser
+import com.squigeq.data.ImportedTargetStore
 import com.squigeq.data.PhoneEntry
 import com.squigeq.data.SquigRepository
 import com.squigeq.data.SquigSource
+import com.squigeq.data.targetDisplayName
 import com.squigeq.dsp.AutoEqSolver
 import com.squigeq.dsp.EqEngine
 import com.squigeq.dsp.FreqGrid
 import com.squigeq.export.PresetExporter
+import com.squigeq.export.RawCurveExporter
 import com.squigeq.model.Band
 import com.squigeq.model.BandLimits
 import com.squigeq.model.Curve
@@ -34,6 +39,7 @@ data class StudioState(
     val source: SquigSource = SquigSource.BUILT_IN.first(),
     val groups: List<BrandGroup> = emptyList(),
     val targets: List<String> = listOf(FLAT_TARGET),
+    val importedTargets: List<ImportedTarget> = emptyList(),
     val model: PhoneEntry? = null,
     val target: String = FLAT_TARGET,
     val raw: Curve? = null,
@@ -54,16 +60,26 @@ data class StudioState(
     val splView: Boolean = false,
     val solverMaxError: Double = 0.0,
     val solverBandCount: Int = 0,
-)
+) {
+    fun isImportedTarget(name: String): Boolean = importedTargets.any { it.label == name }
+}
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SquigRepository(application)
+    private val importedStore = ImportedTargetStore(application)
+    private var importedTargets: List<ImportedTarget> = importedStore.load()
     private var loadJob: Job? = null
     private var solveJob: Job? = null
     private var nextBandId = 1000L
 
-    var state by mutableStateOf(StudioState())
+    var state by mutableStateOf(
+        StudioState(
+            importedTargets = importedTargets,
+            targets = listOf(FLAT_TARGET) + importedTargets.map { it.label },
+            target = importedStore.loadLastTarget() ?: FLAT_TARGET,
+        ),
+    )
         private set
 
     private val _solveProgress = MutableStateFlow(0)
@@ -82,6 +98,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectSource(source: SquigSource) {
         solveJob?.cancel()
+        val importedNames = importedTargets.map { it.label }
+        val keepTarget = state.target
         state = state.copy(
             source = source,
             groups = emptyList(),
@@ -89,8 +107,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             raw = null,
             rawRel = null,
             targetRel = null,
-            targets = listOf(FLAT_TARGET),
-            target = FLAT_TARGET,
+            targets = listOf(FLAT_TARGET) + importedNames,
+            target = keepTarget,
             solverMaxError = 0.0,
             solverBandCount = 0,
         )
@@ -103,12 +121,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val book = repository.phoneBook(source)
                 val targetList = runCatching { repository.targets(source) }.getOrNull()
-                val names = (listOf(FLAT_TARGET) + (targetList?.names ?: emptyList())).distinct()
-                val defaultTarget = names.firstOrNull { it.equals("Harman 2019 IEM", ignoreCase = true) }
+                val importedNames = importedTargets.map { it.label }
+                val names = (listOf(FLAT_TARGET) + importedNames + (targetList?.names ?: emptyList()))
+                    .distinct()
+                val preferred = state.target.takeIf { it in names && it != FLAT_TARGET }
+                val defaultTarget = preferred
+                    ?: names.firstOrNull { it.equals("Harman 2019 IEM", ignoreCase = true) }
                     ?: names.firstOrNull { it.equals("IEF Neutral", ignoreCase = true) }
                     ?: names.firstOrNull { it != FLAT_TARGET }
                     ?: FLAT_TARGET
 
+                importedStore.saveLastTarget(defaultTarget)
                 state = state.copy(
                     groups = book.groups,
                     targets = names,
@@ -147,10 +170,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 targetError = friendly(error)
                 DoubleArray(FreqGrid.DISPLAY.size)
             }
+            val activeTargetRel = if (state.target == targetName) {
+                targetRel
+            } else {
+                targetError = null
+                runCatching { loadTargetArray(state.target) }.getOrElse { error ->
+                    targetError = friendly(error)
+                    targetRel
+                }
+            }
             state = state.copy(
                 raw = measurement.averaged,
                 rawRel = normalized.resample(FreqGrid.DISPLAY.freqs),
-                targetRel = targetRel,
+                targetRel = activeTargetRel,
                 referenceSpl = normalized.referenceDb,
                 loading = false,
                 cached = measurement.cached,
@@ -172,12 +204,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         launchLoad {
             try {
                 val targetRel = loadTargetArray(name)
+                if (state.target != name) {
+                    state = state.copy(loading = false)
+                    return@launchLoad
+                }
+                importedStore.saveLastTarget(name)
                 state = state.copy(
                     targetRel = targetRel,
                     loading = false,
                     solverMaxError = 0.0,
                     solverBandCount = 0,
-                    status = if (name == FLAT_TARGET) "Flat target" else "Target · $name",
+                    status = if (name == FLAT_TARGET) {
+                        "Flat target"
+                    } else {
+                        "Target · ${targetDisplayName(name)}"
+                    },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -189,8 +230,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun loadTargetArray(name: String): DoubleArray {
         if (name == FLAT_TARGET || name.isBlank()) return DoubleArray(FreqGrid.DISPLAY.size)
+        importedTargets.firstOrNull { it.label == name }?.let { target ->
+            return target.curve.normalizedAt(1000.0).resample(FreqGrid.DISPLAY.freqs)
+        }
         val curve = repository.targetCurve(state.source, name)
         return curve.normalizedAt(1000.0).resample(FreqGrid.DISPLAY.freqs)
+    }
+
+    /** Returns null on success, or a user-facing error message. */
+    fun importTarget(fileName: String, text: String): String? {
+        val target = ImportedTargetParser.parse(fileName, text)
+            ?: return "No usable frequency response in that file"
+        solveJob?.cancel()
+        importedTargets = (importedTargets.filterNot { it.label == target.label } + target)
+            .takeLast(ImportedTargetStore.MAX_TARGETS)
+        importedStore.save(importedTargets)
+        importedStore.saveLastTarget(target.label)
+        val importedNames = importedTargets.map { it.label }
+        val databaseTargets = state.targets.filterNot { it in importedNames || it == FLAT_TARGET }
+        val names = (listOf(FLAT_TARGET) + importedNames + databaseTargets).distinct()
+        state = state.copy(
+            importedTargets = importedTargets,
+            targets = names,
+            target = target.label,
+            targetRel = target.curve.normalizedAt(1000.0).resample(FreqGrid.DISPLAY.freqs),
+            loading = false,
+            solving = false,
+            solverMaxError = 0.0,
+            solverBandCount = 0,
+            status = "Imported target · ${target.displayName}",
+        )
+        return null
+    }
+
+    fun deleteImportedTarget(label: String) {
+        solveJob?.cancel()
+        importedTargets = importedTargets.filterNot { it.label == label }
+        importedStore.save(importedTargets)
+        val active = state.target == label
+        if (active) importedStore.saveLastTarget(FLAT_TARGET)
+        state = state.copy(
+            importedTargets = importedTargets,
+            targets = state.targets.filterNot { it == label },
+            target = if (active) FLAT_TARGET else state.target,
+            targetRel = if (active) DoubleArray(FreqGrid.DISPLAY.size) else state.targetRel,
+            loading = false,
+            solving = false,
+            solverMaxError = 0.0,
+            solverBandCount = 0,
+            status = if (active) "Target removed · Flat" else "Imported target removed",
+        )
     }
 
     fun autoEq(force: Boolean) {
@@ -320,7 +409,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun presetName(): String {
         val model = state.model?.fullName ?: "SquigEQ"
-        return "$model (${state.target})"
+        return "$model (${targetDisplayName(state.target)})"
     }
 
     fun powerampExport(): String =
@@ -328,6 +417,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun apoExport(): String =
         PresetExporter.equalizerApo(presetName(), state.preamp, exportBands())
+
+    fun rawExport(): String? {
+        val raw = state.raw ?: return null
+        return RawCurveExporter.rewText(
+            title = state.model?.fullName ?: "SquigEQ measurement",
+            source = state.source.name,
+            target = targetDisplayName(state.target),
+            curve = raw,
+        )
+    }
+
+    fun rawFileName(): String =
+        PresetExporter.safeFileName("${state.model?.fullName ?: "SquigEQ"} RAW") + ".txt"
 
     private fun exportBands(): List<Band> =
         state.bands.filter { it.freq <= state.correctionLimitHz }

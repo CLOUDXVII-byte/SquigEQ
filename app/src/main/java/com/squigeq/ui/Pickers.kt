@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -46,8 +48,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.squigeq.data.BrandGroup
 import com.squigeq.data.FLAT_TARGET
+import com.squigeq.data.ImportedTarget
 import com.squigeq.data.PhoneEntry
 import com.squigeq.data.SquigSource
+import com.squigeq.ui.components.MetricPill
 import com.squigeq.ui.theme.Palette
 import com.squigeq.ui.theme.mono
 import java.util.Locale
@@ -268,10 +272,31 @@ private fun ModelRow(phone: PhoneEntry, selected: Boolean, onClick: () -> Unit) 
 @Composable
 fun TargetPickerSheet(
     targets: List<String>,
+    importedTargets: List<ImportedTarget>,
     current: String,
     onSelect: (String) -> Unit,
+    onImport: () -> Unit,
+    onDeleteImported: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
+    val importedLabels = remember(importedTargets) { importedTargets.map { it.label }.toSet() }
+    val importedFiltered = remember(query, importedTargets) {
+        if (query.isBlank()) {
+            importedTargets
+        } else {
+            importedTargets.filter {
+                it.displayName.contains(query, ignoreCase = true) ||
+                    it.label.contains(query, ignoreCase = true)
+            }
+        }
+    }
+    val databaseFiltered = remember(query, targets, importedLabels) {
+        targets
+            .filterNot { it in importedLabels }
+            .filter { query.isBlank() || it.contains(query, ignoreCase = true) }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Palette.Card,
@@ -282,41 +307,190 @@ fun TargetPickerSheet(
             Text("Target curve", style = mono(15.sp, FontWeight.SemiBold, Palette.TextPrimary))
             Spacer(Modifier.height(2.dp))
             Text(
-                "Read from the database's config.js · Flat is a 0 dB reference",
+                "Database targets and imported measurements · normalized at 1 kHz",
                 style = mono(8.sp, FontWeight.Normal, Palette.TextFaint),
             )
             Spacer(Modifier.height(10.dp))
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-                items(targets, key = { it }) { target ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (target == current) Palette.Cyan.copy(alpha = 0.08f) else Color.Transparent)
-                            .clickable { onSelect(target) }
-                            .padding(horizontal = 9.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Palette.Amber.copy(alpha = 0.08f))
+                    .border(1.dp, Palette.Amber.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onImport)
+                    .padding(11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.FileUpload,
+                    contentDescription = null,
+                    tint = Palette.Amber,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Import target", style = mono(11.sp, FontWeight.SemiBold, Palette.Amber))
+                    Text(
+                        "Pick a raw .txt or .csv measurement",
+                        style = mono(8.sp, FontWeight.Normal, Palette.TextFaint),
+                    )
+                }
+                MetricPill("TXT / CSV", Palette.Amber)
+            }
+            if (importedTargets.isEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "No imported targets yet. Download a RAW curve, then import it here.",
+                    style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SearchField(query, { query = it }, "Search targets")
+            Spacer(Modifier.height(2.dp))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                if (importedFiltered.isNotEmpty()) {
+                    item(key = "section:imported") {
+                        SectionLabel("IMPORTED", Palette.Amber)
+                    }
+                    items(importedFiltered, key = { "imported:${it.label}" }) { target ->
+                        ImportedTargetRow(
+                            target = target,
+                            selected = target.label == current,
+                            onClick = { onSelect(target.label) },
+                            onDelete = { onDeleteImported(target.label) },
+                        )
+                    }
+                }
+                if (databaseFiltered.isNotEmpty()) {
+                    item(key = "section:database") {
+                        SectionLabel("DATABASE", Palette.TextFaint)
+                    }
+                    items(databaseFiltered, key = { "db:$it" }) { target ->
+                        TargetRow(target, target == current) { onSelect(target) }
+                    }
+                }
+                if (importedFiltered.isEmpty() && databaseFiltered.isEmpty()) {
+                    item(key = "empty") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                target,
-                                style = mono(11.sp, FontWeight.Medium, if (target == current) Palette.Cyan else Palette.TextPrimary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                "No targets match “$query”",
+                                style = mono(9.sp, FontWeight.Normal, Palette.TextFaint),
                             )
-                            Text(
-                                if (target == FLAT_TARGET) "Synthetic 0 dB" else "data/$target Target.txt",
-                                style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (target == current) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Palette.Cyan, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(label: String, color: Color) {
+    Text(
+        text = label,
+        style = mono(8.sp, FontWeight.SemiBold, color),
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun ImportedTargetRow(
+    target: ImportedTarget,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) Palette.Amber.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                target.displayName,
+                style = mono(
+                    11.sp,
+                    FontWeight.Medium,
+                    if (selected) Palette.Amber else Palette.TextPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${target.pointCount} pts · ${formatFrequencyShort(target.minFreq)}–" +
+                    "${formatFrequencyShort(target.maxFreq)} · normalized 1 kHz",
+                style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = null,
+                tint = Palette.Amber,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .clickable(onClick = onDelete),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.DeleteOutline,
+                contentDescription = "Remove imported target",
+                tint = Palette.TextFaint,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TargetRow(target: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) Palette.Cyan.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                target,
+                style = mono(
+                    11.sp,
+                    FontWeight.Medium,
+                    if (selected) Palette.Cyan else Palette.TextPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (target == FLAT_TARGET) "Synthetic 0 dB" else "data/$target Target.txt",
+                style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = null,
+                tint = Palette.Cyan,
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }

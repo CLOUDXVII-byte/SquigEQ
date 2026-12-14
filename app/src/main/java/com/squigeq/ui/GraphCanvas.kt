@@ -78,6 +78,7 @@ fun FrGraph(
     onSelectBand: (Long?) -> Unit,
     onBandChange: (Long, Double, Double) -> Unit,
     limitHz: Double = BandLimits.MAX_FREQ,
+    targetColor: Color = Palette.Cyan,
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -390,7 +391,7 @@ fun FrGraph(
             if (targetPath != null) {
                 drawPath(
                     path = targetPath,
-                    color = Palette.Cyan.copy(alpha = 0.9f),
+                    color = targetColor.copy(alpha = 0.9f),
                     style = Stroke(
                         width = 1.4.dp.toPx(),
                         cap = StrokeCap.Round,

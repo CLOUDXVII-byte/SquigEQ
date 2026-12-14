@@ -2,6 +2,7 @@ package com.squigeq.ui
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,18 +26,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -69,7 +74,9 @@ import com.squigeq.ui.components.SelectorPill
 import com.squigeq.ui.components.StudioCard
 import com.squigeq.ui.theme.Palette
 import com.squigeq.ui.theme.mono
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class ExportPayload(val fileName: String, val content: String)
 
@@ -104,6 +111,30 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
         }
     }
 
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val name = displayName(context, uri) ?: "Imported target"
+            val display = name.substringBeforeLast('.').trim().ifBlank { "Custom target" }
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()
+                            ?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (text.isNullOrBlank()) {
+                    snackbar.showSnackbar("Could not read that file")
+                } else {
+                    val error = vm.importTarget(name, text)
+                    snackbar.showSnackbar(error ?: "Imported target · $display")
+                }
+            }
+        }
+    }
+
     LaunchedEffect(state.error) {
         state.error?.let {
             snackbar.showSnackbar(it)
@@ -117,7 +148,17 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
 
     Scaffold(
         containerColor = Palette.Background,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = Palette.CardElevated,
+                    contentColor = Palette.TextPrimary,
+                    actionColor = Palette.Cyan,
+                    shape = RoundedCornerShape(10.dp),
+                )
+            }
+        },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(
@@ -134,6 +175,13 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
                 onTarget = { showTarget = true },
                 onExport = { showExport = true },
             )
+            if (state.solving) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = Palette.Cyan,
+                    trackColor = Palette.Border,
+                )
+            }
             GraphCard(
                 state = state,
                 vm = vm,
@@ -184,11 +232,17 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
     if (showTarget) {
         TargetPickerSheet(
             targets = state.targets,
+            importedTargets = state.importedTargets,
             current = state.target,
             onSelect = { target ->
                 showTarget = false
                 vm.selectTarget(target)
             },
+            onImport = {
+                showTarget = false
+                importLauncher.launch(arrayOf("*/*"))
+            },
+            onDeleteImported = { label -> vm.deleteImportedTarget(label) },
             onDismiss = { showTarget = false },
         )
     }
@@ -215,6 +269,7 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
     }
 
     if (showExport) {
+        val rawContent = remember(state.raw, state.target) { vm.rawExport() }
         ExportSheet(
             presetName = vm.presetName(),
             preamp = state.preamp,
@@ -223,11 +278,13 @@ fun StudioRoute(vm: StudioViewModel = viewModel()) {
             limitHz = state.correctionLimitHz,
             powerampContent = vm.powerampExport(),
             apoContent = vm.apoExport(),
+            rawContent = rawContent,
+            rawFileName = vm.rawFileName(),
             jsonFileName = vm.exportFileName("json"),
             txtFileName = vm.exportFileName("txt"),
             onCopy = { content ->
                 clipboard.setText(AnnotatedString(content))
-                scope.launch { snackbar.showSnackbar("Preset copied to clipboard") }
+                scope.launch { snackbar.showSnackbar("Copied to clipboard") }
             },
             onSave = { fileName, content ->
                 pendingSave = ExportPayload(fileName, content)
@@ -259,6 +316,7 @@ private fun TopBar(
     onTarget: () -> Unit,
     onExport: () -> Unit,
 ) {
+    val customTarget = state.isImportedTarget(state.target)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -290,7 +348,7 @@ private fun TopBar(
                 SelectorPill(
                     text = state.target,
                     onClick = onTarget,
-                    accent = Palette.Cyan,
+                    accent = if (customTarget) Palette.Amber else Palette.Cyan,
                 )
             }
         }
@@ -306,7 +364,7 @@ private fun TopBar(
         ) {
             Icon(
                 imageVector = Icons.Rounded.FileDownload,
-                contentDescription = "Export preset",
+                contentDescription = "Export preset or raw data",
                 tint = Palette.Cyan,
                 modifier = Modifier.size(18.dp),
             )
@@ -316,6 +374,8 @@ private fun TopBar(
 
 @Composable
 private fun GraphCard(state: StudioState, vm: StudioViewModel, modifier: Modifier) {
+    val customTarget = state.isImportedTarget(state.target)
+    val targetColor = if (customTarget) Palette.Amber else Palette.Cyan
     StudioCard(modifier) {
         Box(Modifier.fillMaxSize()) {
             FrGraph(
@@ -326,6 +386,7 @@ private fun GraphCard(state: StudioState, vm: StudioViewModel, modifier: Modifie
                 referenceSpl = state.referenceSpl,
                 splView = state.splView,
                 limitHz = state.correctionLimitHz,
+                targetColor = targetColor,
                 selectedBandId = state.selectedBandId,
                 onSelectBand = vm::selectBand,
                 onBandChange = { id, freq, gain ->
@@ -341,7 +402,7 @@ private fun GraphCard(state: StudioState, vm: StudioViewModel, modifier: Modifie
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LegendItem(Palette.Silver, "RAW")
-                LegendItem(Palette.Cyan, "TARGET", dashed = true)
+                LegendItem(targetColor, "TARGET", dashed = true)
                 LegendItem(Palette.Crimson, "EQ'D")
             }
 
@@ -355,6 +416,10 @@ private fun GraphCard(state: StudioState, vm: StudioViewModel, modifier: Modifie
                     "${state.bands.count { it.freq <= state.correctionLimitHz }} / 31 BANDS",
                     Palette.TextSecondary,
                 )
+                if (customTarget) {
+                    Spacer(Modifier.height(4.dp))
+                    MetricPill("CUSTOM TARGET", Palette.Amber)
+                }
                 Spacer(Modifier.height(4.dp))
                 if (state.forceMode) {
                     MetricPill("UNCONSTRAINED", Palette.Crimson)
@@ -389,6 +454,27 @@ private fun GraphCard(state: StudioState, vm: StudioViewModel, modifier: Modifie
                     strokeWidth = 2.dp,
                     modifier = Modifier.align(Alignment.Center).size(26.dp),
                 )
+            } else if (state.rawRel == null) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = Palette.TextFaint,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Select a headphone to begin",
+                        style = mono(9.sp, FontWeight.Normal, Palette.TextFaint),
+                    )
+                    Text(
+                        "Then run AutoEQ or import a target",
+                        style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint.copy(alpha = 0.70f)),
+                    )
+                }
             }
         }
     }
@@ -536,6 +622,18 @@ private fun StatusLine(state: StudioState, onLimit: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val dotColor = when {
+            state.error != null -> Palette.Crimson
+            state.loading || state.solving -> Palette.Amber
+            else -> Palette.Cyan
+        }
+        Box(
+            Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(6.dp))
         Text(
             text = state.status,
             style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
@@ -636,3 +734,9 @@ private fun writeToUri(context: Context, uri: Uri, content: String) {
         ?: error("Could not open the destination")
     stream.use { it.write(content.toByteArray(Charsets.UTF_8)) }
 }
+
+private fun displayName(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver
+        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+}.getOrNull() ?: uri.lastPathSegment

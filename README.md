@@ -3,7 +3,8 @@
 A native Android app (Kotlin + Jetpack Compose) for viewing real headphone and
 IEM frequency-response measurements from Squiglink databases, fitting a
 parametric EQ to a target curve, and exporting the result to Poweramp
-Equalizer or Equalizer APO.
+Equalizer or Equalizer APO. It also downloads the raw measurement and can
+import any REW-style measurement as a custom target.
 
 This is a standalone Gradle project. It has its own `settings.gradle.kts`.
 
@@ -118,6 +119,9 @@ grows and never blocks the graph.
   auto-preamp readout, AutoEQ (Standard), the Force Match toggle, Add band and
   Reset. The status-line `LIMIT` chip opens the correction-wall dialog, and the
   graph marks the wall with a dashed line and shaded region.
+* The target picker has an **Import target** card. Imported targets are listed
+  first, drawn in amber on the graph, and can be deleted from the picker. The
+  active custom target is labelled `CUSTOM TARGET` on the graph.
 
 ## Export
 
@@ -128,18 +132,35 @@ grows and never blocks the graph.
   shelf) and 5 (high shelf) bands sorted by frequency.
 * Equalizer APO text: `Preamp: -X.X dB` followed by
   `Filter N: ON PK|LSQ|HSQ Fc ... Hz Gain ... dB Q ...`.
+* A REW-compatible `RAW .txt` file containing the full-resolution L/R average,
+  with comment headers and `Frequency(Hz)\tSPL(dB)` columns.
 
 Saving uses the Storage Access Framework (`ActivityResultContracts.CreateDocument`),
 so no storage permission is required. The export sheet also offers a one-tap
 copy to the clipboard.
 
+## Raw data and imported targets
+
+The export sheet's `RAW .txt` tab downloads the current measurement in the same
+format Squiglink uses. The target picker's **Import target** action reads a
+`.txt` or `.csv` file with `frequency SPL` pairs, including a file saved by the
+raw exporter, and normalises it to 1 kHz. This lets any headphone measurement
+become the target for another headphone.
+
+Imported targets are persisted in app preferences (up to 16), survive database
+changes and restarts, and are available in the target picker. They are drawn in
+amber, so a custom target is visually distinct from the cyan database targets.
+The import parser accepts tabs, spaces, commas and semicolons, skips `*`/`#`
+comment headers, and rejects files without a usable 20 Hz–20 kHz-style curve.
+
 ## Layout
 
 ```
 app/src/main/java/com/squigeq/
-  data/        Squiglink registry, phone book, curve/target parsers, disk cache
+  data/        Squiglink registry, phone book, curve/target parsers, disk cache,
+               imported-target persistence
   dsp/         biquads, grid, EQ summation, smoothing, AutoEQ solver
-  export/      Poweramp JSON and Equalizer APO writers
+  export/      Poweramp JSON, Equalizer APO and RAW .txt writers
   model/       Band, filter type, curve, normalisation
   ui/          Compose screen, graph canvas, band editor, pickers, export sheet
 app/src/test/  DSP, solver, parser and exporter tests + a real Precog measurement

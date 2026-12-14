@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,8 @@ fun ExportSheet(
     limitHz: Double,
     powerampContent: String,
     apoContent: String,
+    rawContent: String?,
+    rawFileName: String,
     jsonFileName: String,
     txtFileName: String,
     onCopy: (String) -> Unit,
@@ -63,8 +66,22 @@ fun ExportSheet(
     onDismiss: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    val content = if (tab == 0) powerampContent else apoContent
-    val fileName = if (tab == 0) jsonFileName else txtFileName
+    val hasRaw = rawContent != null
+    val activeTab = if (tab == 2 && !hasRaw) 0 else tab
+    val isRaw = activeTab == 2
+    val content = when (activeTab) {
+        0 -> powerampContent
+        1 -> apoContent
+        else -> rawContent.orEmpty()
+    }
+    val fileName = when (activeTab) {
+        0 -> jsonFileName
+        1 -> txtFileName
+        else -> rawFileName
+    }
+    val accent = if (isRaw) Palette.Amber else Palette.Cyan
+    val truncated = isRaw && content.length > PREVIEW_LIMIT
+    val preview = if (truncated) content.take(PREVIEW_LIMIT) + "\n…" else content
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -73,7 +90,7 @@ fun ExportSheet(
         dragHandle = { BottomSheetDefaults.DragHandle(color = Palette.Border) },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text("Export preset", style = mono(15.sp, FontWeight.SemiBold, Palette.TextPrimary))
+            Text("Export", style = mono(15.sp, FontWeight.SemiBold, Palette.TextPrimary))
             Spacer(Modifier.height(2.dp))
             Text(
                 presetName,
@@ -82,29 +99,40 @@ fun ExportSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MetricPill("PREAMP ${formatPreamp(preamp)}", Palette.Amber)
-                MetricPill("$bandCount BANDS", Palette.TextSecondary)
-                if (forceMode) MetricPill("UNCONSTRAINED", Palette.Crimson)
-            }
-            if (forceMode) {
-                Spacer(Modifier.height(8.dp))
+            if (!isRaw) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetricPill("PREAMP ${formatPreamp(preamp)}", Palette.Amber)
+                    MetricPill("$bandCount BANDS", Palette.TextSecondary)
+                    if (forceMode) MetricPill("UNCONSTRAINED", Palette.Crimson)
+                }
+                if (forceMode) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Force-matched presets can ask for large boosts. Verify headroom before applying.",
+                        style = mono(8.sp, FontWeight.Normal, Palette.Crimson),
+                    )
+                }
+                if (limitHz < BandLimits.MAX_FREQ) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Correction limit ${formatFrequency(limitHz)} · bands above it are excluded.",
+                        style = mono(8.sp, FontWeight.Normal, Palette.Cyan),
+                    )
+                }
+            } else {
                 Text(
-                    "Force-matched presets can ask for large boosts. Verify headroom before applying.",
-                    style = mono(8.sp, FontWeight.Normal, Palette.Crimson),
-                )
-            }
-            if (limitHz < BandLimits.MAX_FREQ) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Correction limit ${formatFrequency(limitHz)} · bands above it are excluded.",
-                    style = mono(8.sp, FontWeight.Normal, Palette.Cyan),
+                    "Full-resolution L/R average. Save it, then use Import target on another " +
+                        "headphone to match this curve.",
+                    style = mono(8.sp, FontWeight.Normal, Palette.Amber),
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ExportTab("Poweramp JSON", tab == 0) { tab = 0 }
-                ExportTab("Equalizer APO", tab == 1) { tab = 1 }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ExportTab("Poweramp JSON", activeTab == 0) { tab = 0 }
+                ExportTab("Equalizer APO", activeTab == 1) { tab = 1 }
+                if (hasRaw) {
+                    ExportTab("RAW .txt", activeTab == 2, Palette.Amber) { tab = 2 }
+                }
             }
             Spacer(Modifier.height(8.dp))
             Box(
@@ -117,9 +145,16 @@ fun ExportSheet(
                     .padding(10.dp),
             ) {
                 Text(
-                    text = content,
+                    text = preview,
                     style = mono(8.5.sp, FontWeight.Normal, Palette.TextSecondary),
                     modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            }
+            if (truncated) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Preview truncated · the saved file contains every point",
+                    style = mono(7.5.sp, FontWeight.Normal, Palette.TextFaint),
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -127,22 +162,35 @@ fun ExportSheet(
                 OutlinedButton(
                     onClick = { onCopy(content) },
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Cyan),
-                    border = BorderStroke(1.dp, Palette.Border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isRaw) Palette.Amber.copy(alpha = 0.40f) else Palette.Border,
+                    ),
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(
+                        Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
-                    Text("Copy", style = mono(10.sp, FontWeight.SemiBold, Palette.Cyan))
+                    Text("Copy", style = mono(10.sp, FontWeight.SemiBold, accent))
                 }
                 Button(
                     onClick = { onSave(fileName, content) },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Palette.Cyan,
+                        containerColor = accent,
                         contentColor = Palette.Background,
                     ),
                 ) {
-                    Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(
+                        Icons.Rounded.SaveAlt,
+                        contentDescription = null,
+                        tint = Palette.Background,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
                     Text("Save file", style = mono(10.sp, FontWeight.SemiBold, Palette.Background))
                 }
@@ -153,15 +201,22 @@ fun ExportSheet(
     }
 }
 
+private const val PREVIEW_LIMIT = 12_000
+
 @Composable
-private fun ExportTab(label: String, active: Boolean, onClick: () -> Unit) {
+private fun ExportTab(
+    label: String,
+    active: Boolean,
+    accent: Color = Palette.Cyan,
+    onClick: () -> Unit,
+) {
     Text(
         text = label,
         style = mono(9.sp, FontWeight.SemiBold, if (active) Palette.Background else Palette.TextSecondary),
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) Palette.Cyan else Palette.CardElevated)
-            .border(1.dp, if (active) Palette.Cyan else Palette.Border, RoundedCornerShape(8.dp))
+            .background(if (active) accent else Palette.CardElevated)
+            .border(1.dp, if (active) accent else Palette.Border, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     )
